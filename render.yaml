@@ -1,0 +1,19 @@
+# Render.com free-tier deploy. Render injects $PORT automatically.
+# Deploy: push to GitHub, then New + > Blueprint, point it at this repo.
+services:
+  - type: web
+    name: market-data-mcp
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: DATA_PROVIDER
+        value: yahoo
+      # - key: API_KEY        # set in the Render dashboard if using finnhub/alphavantage
+      #   sync: false
+      # - key: AUTH_TOKEN     # set to require a bearer token (recommended)
+      #   sync: false
