@@ -60,3 +60,54 @@ def test_history_parallel_arrays():
     assert h["symbol"] == "AMD"
     assert "dates" in h and "closes" in h
     assert len(h["dates"]) == len(h["closes"])
+
+
+def test_price_action_shape():
+    _requires_network()
+    pa = server.get_price_action("AMD")
+    if "error" in pa:
+        pytest.skip(pa["error"])
+    assert pa["symbol"] == "AMD"
+    # key analyst fields are present (values may be None when market is closed)
+    assert set(pa) >= {"price", "changePct", "gapPct", "vwap", "rvol",
+                       "pct52wRange", "marketState", "source"}
+
+
+def test_volume_scan_ranked_by_rvol():
+    _requires_network()
+    vs = server.get_volume_scan("AMD,MSFT")
+    assert "ranked" in vs and isinstance(vs["ranked"], list)
+    rvols = [r["rvol"] for r in vs["ranked"] if r["rvol"] is not None]
+    assert rvols == sorted(rvols, reverse=True)  # descending
+
+
+def test_options_summary_shape():
+    _requires_network()
+    su = server.get_options_summary("AMD")
+    if "error" in su:
+        pytest.skip(su["error"])
+    assert set(su) >= {"symbol", "underlying", "expiries", "putCallVolumeRatio",
+                       "putCallOIRatio", "atmIV", "topFlow"}
+    assert isinstance(su["topFlow"], list) and len(su["topFlow"]) <= 5
+
+
+def test_unusual_options_sorted_and_trimmed():
+    _requires_network()
+    uo = server.get_unusual_options("AMD", top=5)
+    if "error" in uo:
+        pytest.skip(uo["error"])
+    rows = uo["contracts"]
+    assert len(rows) <= 5
+    premiums = [r["premium"] for r in rows]
+    assert premiums == sorted(premiums, reverse=True)  # default premium sort
+
+
+def test_options_chain_is_bounded_window():
+    _requires_network()
+    ch = server.get_options_chain("AMD", around=5)
+    if "error" in ch:
+        pytest.skip(ch["error"])
+    # near-the-money window: at most 2*around rows per side
+    assert len(ch["calls"]) <= 10
+    assert len(ch["puts"]) <= 10
+    assert "availableExpiries" in ch

@@ -8,14 +8,14 @@ primary_region = "iad"
 [http_service]
   internal_port = 8000
   force_https = true
-  auto_stop_machines = true
+  # Always-on: never sleep, so the connector never has a cold-start miss.
+  auto_stop_machines = false
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1
 
 [env]
   PORT = "8000"
-  DATA_PROVIDER = "yahoo"
-  # Set secrets (not here) with:  fly secrets set AUTH_TOKEN=... API_KEY=...
+  # Set secrets (not here) with:  fly secrets set AUTH_TOKEN=...
 
 [[vm]]
   cpu_kind = "shared"

@@ -1,63 +1,95 @@
 # market-data-mcp
 
-A tiny **remote MCP server** that serves **live US stock quotes**, for use as a
-custom connector in **Claude / Cowork (claude.ai)**.
+A **remote MCP server** for **live, free market data** — price action, volume,
+and options — for use as a custom connector in **Claude / Cowork (claude.ai)**.
 
-Cowork only accepts *remote* MCP connectors — a public `https://` URL. The local
-`claude_desktop_config.json` method does **not** work in Cowork. This server uses
-**streamable-HTTP** transport so it can be deployed to a public URL and added as a
-custom connector.
+Built for flow-driven equity analysis: it doesn't just return prices, it returns
+the **signals** — relative volume, overnight gaps, VWAP, put/call ratios, implied
+vol, max pain, and the biggest / most unusual option flow.
 
-- **Tool name:** `get_quotes` (keep this exact — your dashboard calls it)
-- **Endpoint path:** `/mcp` → the connector URL is `<public-url>/mcp`
+Cowork only accepts *remote* MCP connectors — a public `https://` URL. This server
+uses **streamable-HTTP** transport so it can be deployed to a public URL and added
+as a custom connector. Endpoint path is `/mcp` → the connector URL is `<public-url>/mcp`.
+
+### Three design goals
+
+1. **Free.** Everything comes from Yahoo's keyless endpoints — the `chart` JSON
+   endpoint (price, volume, history, intraday) and the options endpoint via
+   `yfinance`. No API key, no brokerage account, read-only.
+2. **Reliable.** A managed HTTP session with **retry + backoff**, **dual-host
+   failover** (query1/query2), **short-TTL caching** (so repeated calls don't
+   refetch and we stay under rate limits), and a shared `yfinance` session that
+   pays Yahoo's cookie/crumb cost once. One bad ticker never fails a batch.
+3. **Token-cheap.** The server computes the analytics **server-side** and returns
+   small digests — not raw 300-row option chains. A full options positioning
+   read is ~1 KB, not ~40 KB. That's the whole point: your model's context
+   doesn't get flooded, so you can actually ask lots of questions.
 
 ---
 
-## Tool contract
+## Tools
 
-### `get_quotes`
-**Input**
-```json
-{ "symbols": "AMD,MSFT,MU" }
-```
-Comma-separated tickers, case-insensitive.
+| Tool | What it returns | Typical size |
+|------|-----------------|-------------|
+| `get_quotes(symbols)` | Latest price + change + volume per ticker | tiny |
+| `get_quote_history(symbol, range, interval)` | Parallel `dates`/`closes` for charting | small |
+| `get_price_action(symbol)` | One-call snapshot: gap %, VWAP + above/below, RVOL, 52-week position, day range | ~0.4 KB |
+| `get_volume_scan(symbols)` | Watchlist ranked by **relative volume** (abnormal-volume screen) | small |
+| `get_options_summary(symbol, expiries)` | Put/call volume & OI ratios, ATM IV, max pain, top 5 flow | ~1 KB |
+| `get_unusual_options(symbol, side, top, min_vol_oi, expiries, sort)` | Contracts trading big vs open interest, with $ premium | ~1 KB |
+| `get_options_chain(symbol, expiry, around)` | **Bounded** near-the-money chain window (not the full chain) | bounded |
 
-**Output** — JSON keyed by UPPERCASE ticker:
+**Token tip:** reach for `get_options_summary` / `get_unusual_options` by default.
+Only use `get_options_chain` when you need to eyeball specific strikes — and even
+then it returns just the `around` strikes on each side of spot.
+
+### `get_quotes` — contract
+Input `{ "symbols": "AMD,MSFT,MU" }` (comma-separated, case-insensitive).
+Output, keyed by UPPERCASE ticker:
 ```json
 {
-  "AMD":  {"price": 552.05, "currency": "USD", "asof": "2026-07-06T20:00:00Z", "source": "Yahoo Finance"},
-  "MSFT": {"price": 498.10, "currency": "USD", "asof": "2026-07-06T20:00:00Z", "source": "Yahoo Finance"}
+  "AMD":  {"price": 463.70, "currency": "USD", "asof": "2026-12-01T21:00:00Z",
+           "source": "Yahoo Finance", "change": 35.92, "changePct": 8.4, "volume": 29721186}
 }
 ```
 A per-ticker failure returns `{"TICKER": {"error": "..."}}` and the rest still succeed.
 
-### `get_quote_history` (optional, for charts)
+### `get_options_summary` — example output
 ```json
-{ "symbol": "AMD", "range": "1mo", "interval": "1d" }
+{
+  "symbol": "AMD", "underlying": 463.7, "expiries": ["2026-12-02"],
+  "callVolume": 169988, "putVolume": 93453,
+  "putCallVolumeRatio": 0.55, "putCallOIRatio": 0.713,
+  "atmIV": 0.8608, "maxPain": 437.5,
+  "topFlow": [ {"side":"put","strike":460.0,"volume":7903,"openInterest":61,
+               "volOI":129.56,"last":6.69,"iv":0.868,"premium":5287107,"itm":false} ]
+}
 ```
-Returns parallel arrays:
-```json
-{ "symbol": "AMD", "dates": ["2026-06-09", "..."], "closes": [548.2, "..."] }
-```
-`range`: `1d,5d,1mo,3mo,6mo,1y,2y,5y,max` · `interval`: `1m,5m,15m,30m,1h,1d,1wk,1mo`.
-History is always sourced from Yahoo Finance (keyless).
 
-### Calling it from the dashboard
+### `get_unusual_options` — sorting
+`sort: "premium"` (default) ranks by dollar size traded — the truest "where did
+the money go". `sort: "voloi"` ranks by volume/open-interest — the fingerprint of
+*fresh* positioning (but it spikes when OI is tiny, so it's the alternate, not the
+default). Every row carries both numbers.
+
+### Calling from a Cowork dashboard
 ```js
-const quotes = await window.cowork.callMcpTool("get_quotes", { symbols: "AMD,MSFT" });
-// quotes.AMD.price, quotes.AMD.asof, ...
+const pa = await window.cowork.callMcpTool("get_price_action", { symbol: "AMD" });
+const flow = await window.cowork.callMcpTool("get_unusual_options", { symbol: "AMD", top: 10 });
 ```
 
 ---
 
 ## Configuration (environment variables)
 
-| Var             | Default | Purpose |
-|-----------------|---------|---------|
-| `PORT`          | `8000`  | Port to bind. Most hosts inject this. |
-| `DATA_PROVIDER` | `yahoo` | `yahoo` (no key) · `finnhub` · `alphavantage`. |
-| `API_KEY`       | —       | Key for `finnhub` / `alphavantage`. |
-| `AUTH_TOKEN`    | —       | If set, requests must send `Authorization: Bearer <token>`. |
+| Var          | Default | Purpose |
+|--------------|---------|---------|
+| `PORT`       | `8000`  | Port to bind. Most hosts inject this. |
+| `AUTH_TOKEN` | —       | If set, requests must send `Authorization: Bearer <token>`. |
+
+No data-provider keys: the server is keyless Yahoo by design. (Want a second
+independent source for extra resilience? `providers.py` is the one place to add a
+fallback — e.g. a keyed Finnhub quote path — behind the same cache/retry layer.)
 
 ---
 
@@ -159,9 +191,12 @@ Connector = `https://<app>.fly.dev/mcp`.
 pip install -r requirements.txt pytest
 pytest -q
 ```
-The suite asserts the exact `get_quotes` contract (uppercase keys; `price/currency/asof/source`;
-per-ticker error isolation) and that history returns equal-length `dates`/`closes`.
-Tests skip automatically if there's no network.
+Two layers:
+- **`test_signals.py`** — pure analytics (RVOL, gaps, VWAP, put/call ratios, unusual-
+  options ranking, max pain). No network; always runs.
+- **`test_contract.py`** — live output shapes for every tool (uppercase quote keys,
+  per-ticker error isolation, ranked/trimmed option output, bounded chain window).
+  Hits Yahoo, so it **skips automatically** when there's no network.
 
 ---
 

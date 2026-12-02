@@ -11,9 +11,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.11.9"
-      - key: DATA_PROVIDER
-        value: yahoo
-      # - key: API_KEY        # set in the Render dashboard if using finnhub/alphavantage
-      #   sync: false
-      # - key: AUTH_TOKEN     # set to require a bearer token (recommended)
-      #   sync: false
+      # Render auto-generates a strong random bearer token on first deploy.
+      # Copy its value from the service's Environment tab into the Claude
+      # connector's Authorization header once: "Bearer <value>".
+      - key: AUTH_TOKEN
+        generateValue: true
